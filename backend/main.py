@@ -375,10 +375,12 @@ def stop_recording() -> RecordingControlResponse:
 
 @app.get("/motion/status", response_model=MotionStatusResponse)
 def motion_status() -> MotionStatusResponse:
+    diag = motion_watcher.get_diagnostics()
     return MotionStatusResponse(
         enabled=settings.motion_enabled,
         active=motion_watcher.is_motion_active,
         message="Motor de deteccao ativo" if settings.motion_enabled else "Motor de deteccao desativado",
+        **diag,
     )
 
 
@@ -387,10 +389,12 @@ def motion_start() -> MotionStatusResponse:
     with recording_control_lock:
         recording_pipeline.stop()
         motion_watcher.start()
+    diag = motion_watcher.get_diagnostics()
     return MotionStatusResponse(
         enabled=True,
         active=motion_watcher.is_motion_active,
         message="Deteccao de movimento iniciada",
+        **diag,
     )
 
 
@@ -400,10 +404,12 @@ def motion_stop() -> MotionStatusResponse:
         motion_watcher.stop()
         if settings.auto_start_recording:
             recording_pipeline.start()
+    diag = motion_watcher.get_diagnostics()
     return MotionStatusResponse(
         enabled=False,
         active=False,
         message="Deteccao de movimento parada",
+        **diag,
     )
 
 

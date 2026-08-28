@@ -75,6 +75,12 @@ class MotionWatcher:
 
         self._last_person_detection_at = 0.0
         self._last_person_detection: PersonDetection | None = None
+        self._last_person_detection_time: datetime | None = None
+        self._last_detection_attempt_time: datetime | None = None
+        self._last_detection_result: bool | None = None
+        self._last_detection_error: str | None = None
+        self._pixel_motion_last: bool = False
+        self._last_throttled_log_at: float = 0.0
 
     @property
     def is_motion_active(self) -> bool:
@@ -85,6 +91,34 @@ class MotionWatcher:
     def state(self) -> str:
         with self._state_lock:
             return self._state
+
+    def get_diagnostics(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "state": self._state,
+                "person_detector_enabled": self.person_detector is not None,
+                "last_person_detection_at": (
+                    self._last_person_detection_time.isoformat()
+                    if self._last_person_detection_time
+                    else None
+                ),
+                "last_person_confidence": (
+                    self._last_person_detection.confidence
+                    if self._last_person_detection
+                    else None
+                ),
+                "consecutive_detections": self._consecutive_detections,
+                "consecutive_absences": self._consecutive_absences,
+                "last_detection_attempt_at": (
+                    self._last_detection_attempt_time.isoformat()
+                    if self._last_detection_attempt_time
+                    else None
+                ),
+                "last_detection_result": self._last_detection_result,
+                "last_detection_error": self._last_detection_error,
+                "pixel_motion_last": self._pixel_motion_last,
+                "detection_interval_seconds": self.person_detection_interval_seconds,
+            }
 
     def _set_motion(self, active: bool) -> None:
         with self._state_lock:
@@ -115,12 +149,37 @@ class MotionWatcher:
         ):
             return False, None
         self._last_person_detection_at = now
+        now_dt = datetime.now()
+
+        with self._state_lock:
+            self._last_detection_attempt_time = now_dt
+
         try:
             det = self.person_detector.detect(frame)
-            self._last_person_detection = det
+            with self._state_lock:
+                self._last_person_detection = det
+                self._last_detection_error = None
+                if det is not None:
+                    self._last_detection_result = True
+                    self._last_person_detection_time = now_dt
+                    logger.info(
+                        "PERSON_DETECTED confidence=%.3f box=%s",
+                        det.confidence,
+                        det.box,
+                    )
+                else:
+                    self._last_detection_result = False
+                    if self._state != MotionState.IDLE:
+                        logger.info("PERSON_NOT_DETECTED (state=%s)", self._state)
+                    else:
+                        logger.debug("PERSON_NOT_DETECTED (state=idle)")
+
             return True, det
-        except Exception:
-            logger.exception("PERSON_DETECTION_ERROR")
+        except Exception as exc:
+            with self._state_lock:
+                self._last_detection_result = False
+                self._last_detection_error = str(exc)
+            logger.exception("PERSON_DETECTION_INFERENCE_ERROR: %s", exc)
             return True, None
 
     def _handle_person_detection(
@@ -141,24 +200,23 @@ class MotionWatcher:
                         self._state = MotionState.ACTIVE
                         self._last_motion_at = now_dt
                         logger.info(
-                            "PERSON_CONFIRMED confidence=%.3f (entry confirmed after %d frames)",
-                            detection.confidence,
+                            "MOTION_STATE_CHANGE -> ACTIVE (entry confirmed with %d frames, conf=%.3f)",
                             self._consecutive_detections,
+                            detection.confidence,
                         )
-                        # trigger outside lock
                         need_start = True
                     else:
                         self._state = MotionState.CONFIRMING_ENTRY
                         logger.info(
-                            "PERSON_DETECTED confidence=%.3f (confirming %d/%d)",
-                            detection.confidence,
+                            "MOTION_STATE_CHANGE -> CONFIRMING_ENTRY (%d/%d, conf=%.3f)",
                             self._consecutive_detections,
                             self.person_detection_confirm_frames,
+                            detection.confidence,
                         )
                         need_start = False
                 else:
                     if self._state == MotionState.CONFIRMING_ENTRY:
-                        logger.debug("PERSON_ENTRY_CANCELLED (isolated detection)")
+                        logger.info("MOTION_STATE_CHANGE CONFIRMING_ENTRY -> IDLE (isolated detection)")
                     self._consecutive_detections = 0
                     self._state = MotionState.IDLE
                     need_start = False
@@ -189,7 +247,7 @@ class MotionWatcher:
                         self._cooldown_started_at = time.monotonic()
                         self._reentry_confirmations = 0
                         logger.info(
-                            "PERSON_EXIT_CONFIRMED (absence for %d frames) -> entering cooldown (%.1fs)",
+                            "MOTION_STATE_CHANGE ACTIVE -> COOLDOWN (absence for %d frames, cooldown=%.1fs)",
                             self._consecutive_absences,
                             self.cooldown_seconds,
                         )
@@ -215,7 +273,7 @@ class MotionWatcher:
                         self._consecutive_absences = 0
                         self._last_motion_at = now_dt
                         logger.info(
-                            "PERSON_REENTRY_CONFIRMED -> resuming active motion recording"
+                            "MOTION_STATE_CHANGE COOLDOWN -> ACTIVE (reentry confirmed)"
                         )
                 else:
                     # Isolated detection did not confirm reentry, reset reentry counter
@@ -230,7 +288,7 @@ class MotionWatcher:
                         self._consecutive_detections = 0
                         self._consecutive_absences = 0
                         logger.info(
-                            "MOTION_ENDED (cooldown elapsed %.1fs)", elapsed
+                            "MOTION_STATE_CHANGE COOLDOWN -> IDLE (cooldown elapsed %.1fs)", elapsed
                         )
                         self._set_motion_locked(False)
 
@@ -261,7 +319,7 @@ class MotionWatcher:
                     self._cooldown_started_at = None
                     self._consecutive_detections = 0
                     self._consecutive_absences = 0
-                    logger.info("MOTION_ENDED (cooldown elapsed %.1fs)", elapsed)
+                    logger.info("MOTION_STATE_CHANGE COOLDOWN -> IDLE (cooldown elapsed %.1fs)", elapsed)
                     self._set_motion_locked(False)
 
     def _run_loop(self) -> None:
@@ -307,6 +365,8 @@ class MotionWatcher:
             )
 
             has_motion = any(cv2.contourArea(c) >= min_area for c in contours)
+            with self._state_lock:
+                self._pixel_motion_last = has_motion
 
             if self.person_detector is not None:
                 # If person detection is enabled, evaluate when there is pixel motion
@@ -318,6 +378,14 @@ class MotionWatcher:
                     detection_attempted, detection = self._detect_person(frame)
                     if detection_attempted:
                         self._handle_person_detection(detection)
+                    elif has_motion:
+                        now_m = time.monotonic()
+                        if now_m - self._last_throttled_log_at >= 2.0:
+                            self._last_throttled_log_at = now_m
+                            logger.debug(
+                                "PIXEL_MOTION_ACTIVE but detection paused for interval (%.1fs)",
+                                self.person_detection_interval_seconds,
+                            )
 
                 self._check_cooldown_expiry()
             else:

@@ -183,6 +183,13 @@ def test_motion_status() -> None:
     payload = response.json()
     assert "enabled" in payload
     assert "active" in payload
+    assert "message" in payload
+    assert "state" in payload
+    assert "person_detector_enabled" in payload
+    assert "consecutive_detections" in payload
+    assert "consecutive_absences" in payload
+    assert "pixel_motion_last" in payload
+    assert "detection_interval_seconds" in payload
 
 
 def test_motion_config_roundtrip() -> None:

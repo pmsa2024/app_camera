@@ -137,6 +137,17 @@ class MotionStatusResponse(BaseModel):
     enabled: bool
     active: bool
     message: str
+    state: str = "idle"
+    person_detector_enabled: bool = False
+    last_person_detection_at: str | None = None
+    last_person_confidence: float | None = None
+    consecutive_detections: int = 0
+    consecutive_absences: int = 0
+    last_detection_attempt_at: str | None = None
+    last_detection_result: bool | None = None
+    last_detection_error: str | None = None
+    pixel_motion_last: bool = False
+    detection_interval_seconds: float = 1.0
 
 
 class MotionConfigResponse(BaseModel):
