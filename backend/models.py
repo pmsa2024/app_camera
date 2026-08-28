@@ -1,0 +1,119 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+from datetime import datetime
+from enum import Enum
+
+from pydantic import BaseModel, Field
+
+
+class PTZAction(str, Enum):
+    up = "up"
+    down = "down"
+    left = "left"
+    right = "right"
+    zoom_in = "zoom_in"
+    zoom_out = "zoom_out"
+    stop = "stop"
+
+
+class PTZRequest(BaseModel):
+    action: PTZAction = Field(..., description="Acao PTZ a executar")
+
+
+class StatusResponse(BaseModel):
+    camera: str
+    stream: str
+    recording: str
+    backoff_seconds: int
+    ffmpeg_running: bool
+    ffmpeg_last_error: str
+    active_input_profile: str
+    fallback_input_profile: str
+    no_segments_restarts: int
+    profile_switch_count: int
+    recent_events: list[dict[str, Any]]
+
+
+class StreamResponse(BaseModel):
+    url: str
+
+
+class StreamReadyResponse(BaseModel):
+    ready: bool
+    segment_age_seconds: float | None
+    restart_count: int
+    last_restart_reason: str
+
+
+class StreamDiagnosticsResponse(StreamReadyResponse):
+    backoff_seconds: int
+    ffmpeg_running: bool
+    ffmpeg_last_error: str
+    active_input_profile: str
+    fallback_input_profile: str
+    no_segments_restarts: int
+    profile_switch_count: int
+    recent_events: list[dict[str, Any]]
+
+
+class StreamProfileConfigRequest(BaseModel):
+    input_profile: Literal["balanced", "compatible"] = Field(
+        ..., description="Perfil de entrada RTSP: balanced ou compatible"
+    )
+    fallback_input_profile: Literal["balanced", "compatible"] = Field(
+        ..., description="Perfil de fallback RTSP: balanced ou compatible"
+    )
+    no_segments_profile_switch_threshold: int = Field(..., ge=1, le=20)
+
+
+class StreamProfileConfigResponse(BaseModel):
+    input_profile: Literal["balanced", "compatible"]
+    fallback_input_profile: Literal["balanced", "compatible"]
+    no_segments_profile_switch_threshold: int
+
+
+class RecordingItem(BaseModel):
+    filename: str
+    timestamp: datetime
+
+
+class PTZResponse(BaseModel):
+    success: bool
+    action: PTZAction
+    message: str
+
+
+class PTZPresetResponse(BaseModel):
+    token: str
+    name: str
+
+
+class PTZPresetMoveResponse(BaseModel):
+    success: bool
+    token: str
+    message: str
+
+
+class RecordingControlResponse(BaseModel):
+    success: bool
+    recording: str
+    message: str
+
+
+class MotionStatusResponse(BaseModel):
+    enabled: bool
+    active: bool
+    message: str
+
+
+class MotionConfigResponse(BaseModel):
+    sensitivity_threshold: int
+    min_motion_area: int
+    recording_duration: int
+
+
+class MotionConfigRequest(BaseModel):
+    sensitivity_threshold: int = Field(..., ge=1, le=255)
+    min_motion_area: int = Field(..., ge=10)
+    recording_duration: int = Field(..., ge=1, le=1200)
