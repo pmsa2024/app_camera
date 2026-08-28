@@ -73,9 +73,41 @@ class StreamProfileConfigResponse(BaseModel):
     no_segments_profile_switch_threshold: int
 
 
+class CameraInfo(BaseModel):
+    name: str
+    width: int
+    height: int
+
+
 class RecordingItem(BaseModel):
+    id: str
     filename: str
+    videoUrl: str
     timestamp: datetime
+    startTime: str
+    endTime: str
+    duration: float
+    sizeBytes: int
+    width: int
+    height: int
+    fps: float
+    codec: str
+    triggerType: str = "motion"
+    layout: str = "vertical"
+    content: str = "CAM1 + CAM2"
+    camera1: CameraInfo | None = None
+    camera2: CameraInfo | None = None
+
+
+class StorageStatusResponse(BaseModel):
+    usedBytes: int
+    maxBytes: int
+    usedGb: float
+    maxGb: int
+    usagePercent: float
+    recordingsCount: int
+    retentionDays: int
+    autoPurge: bool
 
 
 class PTZResponse(BaseModel):

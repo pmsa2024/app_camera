@@ -47,7 +47,60 @@ def _resolve_ffmpeg_binary() -> str:
         if Path(candidate).exists():
             return candidate
 
-    return "ffmpeg"
+def _resolve_ffprobe_binary() -> str:
+    explicit = os.getenv("FFPROBE_BINARY")
+    if explicit:
+        return explicit
+
+    candidates = [
+        str(
+            Path.home()
+            / "AppData"
+            / "Local"
+            / "Microsoft"
+            / "WinGet"
+            / "Packages"
+            / "Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
+            / "ffmpeg-8.1-full_build"
+            / "bin"
+            / "ffprobe.exe"
+        ),
+        str(
+            Path.home()
+            / "AppData"
+            / "Local"
+            / "Microsoft"
+            / "WinGet"
+            / "Links"
+            / "ffprobe.exe"
+        ),
+    ]
+
+    detected = shutil.which("ffprobe")
+    if detected:
+        return detected
+
+    for candidate in candidates:
+        if Path(candidate).exists():
+            return candidate
+
+    return "ffprobe"
+
+
+def _resolve_cors_origins() -> list[str]:
+    defaults = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://192.168.1.195:3000",
+        "https://frontend-camera.pages.dev",
+    ]
+    configured = os.getenv("CORS_ORIGINS")
+    if configured:
+        for origin in configured.split(","):
+            cleaned = origin.strip()
+            if cleaned and cleaned not in defaults:
+                defaults.append(cleaned)
+    return defaults
 
 
 class Settings:
@@ -73,6 +126,8 @@ class Settings:
     ffmpeg_watchdog_enabled: bool = os.getenv("FFMPEG_WATCHDOG_ENABLED", "true").lower() == "true"
 
     ffmpeg_binary: str = _resolve_ffmpeg_binary()
+    ffprobe_binary: str = _resolve_ffprobe_binary()
+    cors_origins: list[str] = _resolve_cors_origins()
 
     hls_time_seconds: int = int(os.getenv("HLS_TIME_SECONDS", "1"))
     hls_list_size: int = int(os.getenv("HLS_LIST_SIZE", "12"))

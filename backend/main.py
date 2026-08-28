@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.models import (
+    CameraInfo,
     MotionConfigRequest,
     MotionConfigResponse,
     MotionStatusResponse,
@@ -19,6 +20,7 @@ from backend.models import (
     PTZPresetResponse,
     RecordingControlResponse,
     RecordingItem,
+    StorageStatusResponse,
     StreamDiagnosticsResponse,
     StreamProfileConfigRequest,
     StreamProfileConfigResponse,
@@ -38,12 +40,7 @@ app = FastAPI(title="DIY Camera NVR API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://192.168.1.195:3000",
-        "https://frontend-camera.pages.dev",
-    ],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -75,6 +72,7 @@ recording_manager = RecordingManager(
     settings.recordings_root,
     settings.retention_days,
     max_storage_bytes=settings.recordings_max_gb * 1024**3,
+    ffprobe_binary=settings.ffprobe_binary,
 )
 stream_handler = StreamHandler(
     stream_root=settings.stream_root,
@@ -266,9 +264,41 @@ def set_stream_profile(payload: StreamProfileConfigRequest) -> StreamProfileConf
 def list_recordings() -> list[RecordingItem]:
     recordings = recording_manager.list_recordings()
     return [
-        RecordingItem(filename=item.filename, timestamp=item.timestamp)
+        RecordingItem(
+            id=item.id,
+            filename=item.filename,
+            videoUrl=f"/recordings/{item.filename}",
+            timestamp=item.timestamp,
+            startTime=item.start_time,
+            endTime=item.end_time,
+            duration=item.duration,
+            sizeBytes=item.size_bytes,
+            width=item.width,
+            height=item.height,
+            fps=item.fps,
+            codec=item.codec,
+            triggerType=item.trigger_type,
+            layout="vertical",
+            content="CAM1 + CAM2",
+            camera1=CameraInfo(
+                name="CAM1",
+                width=item.width,
+                height=item.height // 2,
+            ),
+            camera2=CameraInfo(
+                name="CAM2",
+                width=item.width,
+                height=item.height // 2,
+            ),
+        )
         for item in recordings
     ]
+
+
+@app.get("/recordings/storage", response_model=StorageStatusResponse)
+def get_recordings_storage() -> StorageStatusResponse:
+    status = recording_manager.get_storage_status()
+    return StorageStatusResponse(**status)
 
 
 @app.get("/recordings/{filename}")

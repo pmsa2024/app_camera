@@ -136,7 +136,45 @@ def test_ptz_presets() -> None:
 def test_recordings_list() -> None:
     response = client.get("/recordings")
     assert response.status_code == 200
-    assert isinstance(response.json(), list)
+    payload = response.json()
+    assert isinstance(payload, list)
+    if payload:
+        item = payload[0]
+        assert "id" in item
+        assert "filename" in item
+        assert "videoUrl" in item
+        assert "startTime" in item
+        assert "endTime" in item
+        assert "duration" in item
+        assert "sizeBytes" in item
+        assert "width" in item
+        assert "height" in item
+        assert "fps" in item
+        assert "codec" in item
+        assert item["triggerType"] == "motion"
+        assert item["layout"] == "vertical"
+        assert item["content"] == "CAM1 + CAM2"
+        assert item["camera1"]["name"] == "CAM1"
+        assert item["camera2"]["name"] == "CAM2"
+
+
+def test_recordings_storage() -> None:
+    response = client.get("/recordings/storage")
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload.keys()) == {
+        "usedBytes",
+        "maxBytes",
+        "usedGb",
+        "maxGb",
+        "usagePercent",
+        "recordingsCount",
+        "retentionDays",
+        "autoPurge",
+    }
+    assert payload["maxGb"] >= 1
+    assert payload["recordingsCount"] >= 0
+    assert payload["autoPurge"] is True
 
 
 def test_motion_status() -> None:

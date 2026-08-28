@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import json
+import logging
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 import threading
 import time
 from collections.abc import Callable
+from typing import Any
 
 from backend.ffmpeg_runner import FFmpegRunner
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -15,6 +21,16 @@ class RecordingFile:
     filename: str
     timestamp: datetime
     absolute_path: Path
+    id: str = ""
+    start_time: str = ""
+    end_time: str = ""
+    duration: float = 0.0
+    size_bytes: int = 0
+    width: int = 2304
+    height: int = 2592
+    fps: float = 12.0
+    codec: str = "h264"
+    trigger_type: str = "motion"
 
 
 class RecordingManager:
@@ -23,27 +39,167 @@ class RecordingManager:
         recordings_root: Path,
         retention_days: int = 7,
         max_storage_bytes: int | None = None,
+        ffprobe_binary: str = "ffprobe",
     ) -> None:
         self.recordings_root = recordings_root
         self.retention_days = retention_days
         self.max_storage_bytes = max_storage_bytes
+        self.ffprobe_binary = ffprobe_binary
+        self._metadata_cache: dict[str, tuple[int, float, dict[str, Any]]] = {}
+        self._cache_lock = threading.Lock()
         self.recordings_root.mkdir(parents=True, exist_ok=True)
+
+    def _parse_filename_timestamp(self, path: Path) -> datetime:
+        stem = path.stem
+        try:
+            return datetime.strptime(stem, "%Y-%m-%d_%H-%M-%S")
+        except ValueError:
+            return datetime.fromtimestamp(path.stat().st_mtime)
+
+    def _probe_metadata(self, path: Path) -> dict[str, Any]:
+        stat = path.stat()
+        file_size = stat.st_size
+        mtime = stat.st_mtime
+        cache_key = str(path.resolve())
+
+        with self._cache_lock:
+            if cache_key in self._metadata_cache:
+                cached_size, cached_mtime, cached_data = self._metadata_cache[cache_key]
+                if cached_size == file_size and cached_mtime == mtime:
+                    return cached_data
+
+        metadata = {
+            "duration": 0.0,
+            "width": 2304,
+            "height": 2592,
+            "fps": 12.0,
+            "codec": "h264",
+        }
+
+        try:
+            cmd = [
+                self.ffprobe_binary,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_name,width,height,r_frame_rate,avg_frame_rate,duration",
+                "-show_entries",
+                "format=duration,size",
+                "-of",
+                "json",
+                str(path),
+            ]
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+                check=False,
+            )
+            if result.returncode == 0 and result.stdout:
+                parsed = json.loads(result.stdout)
+                fmt = parsed.get("format", {})
+                streams = parsed.get("streams", [])
+                video_stream = next(
+                    (s for s in streams if s.get("width") or s.get("height")),
+                    streams[0] if streams else {},
+                )
+
+                duration_val = fmt.get("duration") or video_stream.get("duration")
+                if duration_val is not None:
+                    try:
+                        metadata["duration"] = round(float(duration_val), 3)
+                    except (ValueError, TypeError):
+                        pass
+
+                if video_stream.get("width"):
+                    metadata["width"] = int(video_stream["width"])
+                if video_stream.get("height"):
+                    metadata["height"] = int(video_stream["height"])
+                if video_stream.get("codec_name"):
+                    metadata["codec"] = str(video_stream["codec_name"]).lower()
+
+                fps_str = video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate")
+                if fps_str and "/" in fps_str:
+                    try:
+                        num, den = fps_str.split("/", 1)
+                        if float(den) > 0:
+                            metadata["fps"] = round(float(num) / float(den), 2)
+                    except (ValueError, ZeroDivisionError):
+                        pass
+                elif fps_str:
+                    try:
+                        metadata["fps"] = round(float(fps_str), 2)
+                    except ValueError:
+                        pass
+        except Exception:
+            logger.debug("FFPROBE_PROBE_ERROR for %s", path, exc_info=True)
+
+        with self._cache_lock:
+            self._metadata_cache[cache_key] = (file_size, mtime, metadata)
+
+        return metadata
 
     def list_recordings(self) -> list[RecordingFile]:
         entries: list[RecordingFile] = []
         for path in self.recordings_root.rglob("*.mp4"):
             if not self._is_finalized_mp4(path):
                 continue
-            ts = datetime.fromtimestamp(path.stat().st_mtime)
+            stat = path.stat()
+            ts = self._parse_filename_timestamp(path)
+            meta = self._probe_metadata(path)
+
+            start_time_iso = ts.strftime("%Y-%m-%dT%H:%M:%S")
+            duration_sec = meta["duration"]
+            end_dt = ts + timedelta(seconds=duration_sec)
+            if end_dt.microsecond > 0:
+                end_time_iso = f"{end_dt.strftime('%Y-%m-%dT%H:%M:%S')}.{end_dt.microsecond // 1000:03d}"
+            else:
+                end_time_iso = end_dt.strftime("%Y-%m-%dT%H:%M:%S")
+
             entries.append(
                 RecordingFile(
+                    id=path.stem,
                     filename=path.name,
                     timestamp=ts,
                     absolute_path=path,
+                    start_time=start_time_iso,
+                    end_time=end_time_iso,
+                    duration=duration_sec,
+                    size_bytes=stat.st_size,
+                    width=meta["width"],
+                    height=meta["height"],
+                    fps=meta["fps"],
+                    codec=meta["codec"],
+                    trigger_type="motion",
                 )
             )
         entries.sort(key=lambda item: item.timestamp, reverse=True)
         return entries
+
+    def get_storage_status(self) -> dict[str, Any]:
+        valid_files = [
+            path
+            for path in self.recordings_root.rglob("*.mp4")
+            if self._is_finalized_mp4(path)
+        ]
+        used_bytes = sum(path.stat().st_size for path in valid_files)
+        max_bytes = self.max_storage_bytes or (16 * 1024**3)
+        used_gb = round(used_bytes / (1024**3), 3)
+        max_gb = int(round(max_bytes / (1024**3)))
+        usage_percent = (
+            round((used_bytes / max_bytes) * 100, 2) if max_bytes > 0 else 0.0
+        )
+        return {
+            "usedBytes": used_bytes,
+            "maxBytes": max_bytes,
+            "usedGb": used_gb,
+            "maxGb": max_gb,
+            "usagePercent": usage_percent,
+            "recordingsCount": len(valid_files),
+            "retentionDays": self.retention_days,
+            "autoPurge": True,
+        }
 
     def _is_finalized_mp4(self, path: Path) -> bool:
         if path.stat().st_size < 1024:
@@ -56,13 +212,28 @@ class RecordingManager:
             return False
 
     def resolve_by_name(self, filename: str) -> Path | None:
+        if not filename or "/" in filename or "\\" in filename or ".." in filename:
+            return None
+        if filename.lower() in ("storage", "start", "stop"):
+            return None
+
         candidate = self.recordings_root / filename
         if candidate.exists() and candidate.is_file():
-            return candidate
+            resolved = candidate.resolve()
+            try:
+                resolved.relative_to(self.recordings_root.resolve())
+                return resolved
+            except ValueError:
+                return None
 
         for path in self.recordings_root.rglob(filename):
             if path.is_file():
-                return path
+                resolved = path.resolve()
+                try:
+                    resolved.relative_to(self.recordings_root.resolve())
+                    return resolved
+                except ValueError:
+                    return None
         return None
 
     def cleanup_old_files(self) -> int:
