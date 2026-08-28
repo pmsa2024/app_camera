@@ -174,3 +174,131 @@ def test_confirmed_reentry_during_cooldown_resumes_active_recording() -> None:
     # Cooldown was cancelled, recording never stopped
     assert not ends
     assert watcher.is_motion_active
+
+
+def test_motion_watcher_reconnects_after_consecutive_read_failures() -> None:
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+
+    starts: list[bool] = []
+    ends: list[bool] = []
+    watcher = create_watcher(starts, ends)
+
+    # First capture: fails 15 times
+    cap1 = MagicMock()
+    cap1.isOpened.return_value = True
+    cap1.read.side_effect = [(False, None)] * 15
+
+    # Second capture: succeeds
+    cap2 = MagicMock()
+    cap2.isOpened.return_value = True
+    dummy_frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    cap2.read.return_value = (True, dummy_frame)
+
+    created = [cap1, cap2]
+    watcher._create_capture = lambda: created.pop(0) if created else cap2
+
+    sleep_calls = 0
+
+    def mock_sleep(seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        # Stop loop after second capture gets called
+        if cap2.read.called:
+            watcher._stop_event.set()
+
+    with patch("time.sleep", side_effect=mock_sleep):
+        watcher._run_loop()
+
+    # Cap1 was released due to 15 failures
+    assert cap1.release.call_count >= 1
+    # Cap2 was created and read
+    assert cap2.read.call_count >= 1
+
+
+def test_motion_watcher_does_not_reconnect_if_read_recovers() -> None:
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+
+    starts: list[bool] = []
+    ends: list[bool] = []
+    watcher = create_watcher(starts, ends)
+
+    dummy_frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    cap = MagicMock()
+    cap.isOpened.return_value = True
+    # 5 failures (< 15 threshold), then recovery with good frames
+    cap.read.side_effect = [
+        (False, None),
+        (False, None),
+        (False, None),
+        (False, None),
+        (False, None),
+        (True, dummy_frame),
+        (True, dummy_frame),
+    ]
+
+    create_count = 0
+
+    def mock_create():
+        nonlocal create_count
+        create_count += 1
+        return cap
+
+    watcher._create_capture = mock_create
+
+    def mock_sleep(seconds: float) -> None:
+        if cap.read.call_count >= 6:
+            watcher._stop_event.set()
+
+    with patch("time.sleep", side_effect=mock_sleep):
+        watcher._run_loop()
+
+    # Capture was only created once at startup, never reconnected
+    assert create_count == 1
+    # Release only called once at the end of loop
+    assert cap.release.call_count == 1
+
+
+def test_motion_watcher_processes_frame_after_reconnect() -> None:
+    from unittest.mock import MagicMock, patch
+    import numpy as np
+
+    starts: list[bool] = []
+    ends: list[bool] = []
+    detector_mock = MagicMock()
+    # Detection returns PersonDetection with conf=0.9
+    detector_mock.detect.return_value = PersonDetection(0.90)
+
+    watcher = create_watcher(starts, ends, confirm_frames=2)
+    watcher.person_detector = detector_mock
+
+    cap1 = MagicMock()
+    cap1.isOpened.return_value = True
+    cap1.read.side_effect = [(False, None)] * 15
+
+    cap2 = MagicMock()
+    cap2.isOpened.return_value = True
+    f1 = np.zeros((100, 100, 3), dtype=np.uint8)
+    f2 = np.ones((100, 100, 3), dtype=np.uint8) * 255  # huge pixel difference
+    cap2.read.side_effect = [
+        (True, f1),
+        (True, f2),
+        (True, f1),
+        (True, f2),
+    ]
+
+    created = [cap1, cap2]
+    watcher._create_capture = lambda: created.pop(0) if created else cap2
+
+    def mock_sleep(seconds: float) -> None:
+        if len(starts) >= 1:
+            watcher._stop_event.set()
+
+    with patch("time.sleep", side_effect=mock_sleep):
+        watcher._run_loop()
+
+    # Verified: after reconnect, valid frames processed, person detected and recording started!
+    assert starts == [True]
+    assert watcher.is_motion_active

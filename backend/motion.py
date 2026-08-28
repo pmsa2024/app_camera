@@ -322,21 +322,64 @@ class MotionWatcher:
                     logger.info("MOTION_STATE_CHANGE COOLDOWN -> IDLE (cooldown elapsed %.1fs)", elapsed)
                     self._set_motion_locked(False)
 
+    def _create_capture(self) -> Any:
+        return cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+
     def _run_loop(self) -> None:
         previous_gray = None
-        capture = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+        consecutive_read_failures = 0
+        max_consecutive_read_failures = 15
+        reconnect_backoff_seconds = 1.5
+        was_disconnected = False
+
+        capture = self._create_capture()
 
         while not self._stop_event.is_set():
             if not capture.isOpened():
-                capture.release()
-                time.sleep(1.5)
-                capture = cv2.VideoCapture(self.rtsp_url, cv2.CAP_FFMPEG)
+                logger.warning("MOTION_WATCHER_RTSP_NOT_OPENED, attempting reconnect...")
+                try:
+                    capture.release()
+                except Exception:
+                    pass
+                time.sleep(reconnect_backoff_seconds)
+                if self._stop_event.is_set():
+                    break
+                capture = self._create_capture()
+                previous_gray = None
+                was_disconnected = True
                 continue
 
             ok, frame = capture.read()
             if not ok or frame is None:
-                time.sleep(0.2)
+                consecutive_read_failures += 1
+                if consecutive_read_failures == 1:
+                    logger.debug("MOTION_WATCHER_RTSP_FRAME_READ_FAILED (failure 1/%d)", max_consecutive_read_failures)
+
+                if consecutive_read_failures >= max_consecutive_read_failures:
+                    logger.warning(
+                        "MOTION_WATCHER_RTSP_RECONNECTING (read failed for %d consecutive attempts / ~%.1fs)",
+                        consecutive_read_failures,
+                        consecutive_read_failures * 0.2,
+                    )
+                    try:
+                        capture.release()
+                    except Exception:
+                        pass
+                    time.sleep(reconnect_backoff_seconds)
+                    if self._stop_event.is_set():
+                        break
+                    capture = self._create_capture()
+                    consecutive_read_failures = 0
+                    previous_gray = None
+                    was_disconnected = True
+                else:
+                    time.sleep(0.2)
                 continue
+
+            if was_disconnected or consecutive_read_failures > 0:
+                logger.info("MOTION_WATCHER_RTSP_RECONNECTED, receiving frames normally")
+                was_disconnected = False
+            consecutive_read_failures = 0
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             gray = cv2.GaussianBlur(gray, (21, 21), 0)
