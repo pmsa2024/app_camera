@@ -181,5 +181,16 @@ class Settings:
         os.getenv("PERSON_DETECTION_MIN_BOX_SIZE", "8.0")
     )
 
+    vapid_public_key: str = os.getenv("VAPID_PUBLIC_KEY", "")
+    vapid_private_key: str = os.getenv("VAPID_PRIVATE_KEY", "")
+    vapid_subject: str = os.getenv("VAPID_SUBJECT", "mailto:admin@example.com")
+    notifications_data_path: Path = Path(
+        os.getenv("NOTIFICATIONS_DATA_PATH", "backend/data/notifications.json")
+    )
+    notifications_enabled: bool = (
+        os.getenv("NOTIFICATIONS_ENABLED", "true").lower() == "true"
+    )
+
 
 settings = Settings()
+

@@ -18,6 +18,7 @@ backend/recordings/
 backend/stream/
 backend/stream_manual/
 backend/stream-test/
+backend/data/
 
 # Logs
 logs/

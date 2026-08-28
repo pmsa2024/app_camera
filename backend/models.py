@@ -149,3 +149,41 @@ class MotionConfigRequest(BaseModel):
     sensitivity_threshold: int = Field(..., ge=1, le=255)
     min_motion_area: int = Field(..., ge=10)
     recording_duration: int = Field(..., ge=1, le=1200)
+
+
+class PushKeys(BaseModel):
+    p256dh: str
+    auth: str
+
+
+class PushSubscriptionRequest(BaseModel):
+    endpoint: str
+    keys: PushKeys
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str | None = None
+    id: str | None = None
+
+
+class NotificationStatusResponse(BaseModel):
+    enabled: bool
+    permissionRequired: bool = False
+    subscriptions: int
+    vapidPublicKey: str | None = None
+
+
+class NotificationSettingsRequest(BaseModel):
+    enabled: bool
+
+
+class NotificationSettingsResponse(BaseModel):
+    enabled: bool
+    message: str
+
+
+class NotificationTestResponse(BaseModel):
+    success: bool
+    sent: int
+    failed: int
+    message: str

@@ -14,10 +14,16 @@ from backend.models import (
     MotionConfigRequest,
     MotionConfigResponse,
     MotionStatusResponse,
+    NotificationSettingsRequest,
+    NotificationSettingsResponse,
+    NotificationStatusResponse,
+    NotificationTestResponse,
     PTZRequest,
     PTZResponse,
     PTZPresetMoveResponse,
     PTZPresetResponse,
+    PushSubscriptionRequest,
+    PushUnsubscribeRequest,
     RecordingControlResponse,
     RecordingItem,
     StorageStatusResponse,
@@ -29,6 +35,7 @@ from backend.models import (
     StreamResponse,
 )
 from backend.motion import MotionWatcher
+from backend.notifications import NotificationService
 from backend.person_detector import PersonDetector
 from backend.ptz import PTZController
 from backend.recordings import ContinuousRecordingPipeline, RecordingManager, RetentionCleaner
@@ -117,8 +124,18 @@ ptz_controller = PTZController(
 )
 
 
+notification_service = NotificationService(
+    data_path=settings.notifications_data_path,
+    vapid_private_key=settings.vapid_private_key,
+    vapid_public_key=settings.vapid_public_key,
+    vapid_subject=settings.vapid_subject,
+    enabled=settings.notifications_enabled,
+)
+
+
 def _on_motion_start() -> None:
     recording_pipeline.start()
+    notification_service.send_motion_alert()
 
 
 def _on_motion_end() -> None:
@@ -412,3 +429,66 @@ def motion_set_config(payload: MotionConfigRequest) -> MotionConfigResponse:
         min_motion_area=payload.min_motion_area,
         recording_duration=payload.recording_duration,
     )
+
+
+@app.get("/notifications/status", response_model=NotificationStatusResponse)
+def notifications_status() -> NotificationStatusResponse:
+    return NotificationStatusResponse(**notification_service.get_status())
+
+
+@app.post("/notifications/subscribe")
+def notifications_subscribe(payload: PushSubscriptionRequest) -> dict:
+    sub = notification_service.subscribe(
+        endpoint=payload.endpoint,
+        p256dh=payload.keys.p256dh,
+        auth=payload.keys.auth,
+    )
+    return {"success": True, "subscription": sub}
+
+
+@app.post("/notifications/unsubscribe")
+def notifications_unsubscribe(payload: PushUnsubscribeRequest) -> dict:
+    removed = notification_service.unsubscribe(
+        endpoint=payload.endpoint,
+        sub_id=payload.id,
+    )
+    return {"success": removed}
+
+
+@app.post("/notifications/settings", response_model=NotificationSettingsResponse)
+def notifications_settings(
+    payload: NotificationSettingsRequest,
+) -> NotificationSettingsResponse:
+    notification_service.set_enabled(payload.enabled)
+    return NotificationSettingsResponse(
+        enabled=payload.enabled,
+        message="Notificacoes ativadas" if payload.enabled else "Notificacoes desativadas",
+    )
+
+
+@app.post("/notifications/test", response_model=NotificationTestResponse)
+def notifications_test() -> NotificationTestResponse:
+    result = notification_service.send_test_alert()
+    sent = result.get("sent", 0)
+    failed = result.get("failed", 0)
+    status = result.get("status", "")
+    if status == "disabled":
+        msg = "Notificacoes estao desativadas globalmente"
+        success = False
+    elif status == "no_vapid_key":
+        msg = "Chave privada VAPID nao configurada no backend"
+        success = False
+    elif status == "no_subscriptions":
+        msg = "Nenhum dispositivo subscrito"
+        success = True
+    else:
+        msg = f"Notificacao de teste enviada: {sent} sucesso(s), {failed} falha(s)"
+        success = sent > 0
+
+    return NotificationTestResponse(
+        success=success,
+        sent=sent,
+        failed=failed,
+        message=msg,
+    )
+
