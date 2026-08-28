@@ -168,8 +168,10 @@ class PushUnsubscribeRequest(BaseModel):
 
 class NotificationStatusResponse(BaseModel):
     enabled: bool
+    subscribed: bool = False
     permissionRequired: bool = False
     subscriptions: int
+    deviceCount: int = 0
     vapidPublicKey: str | None = None
 
 
